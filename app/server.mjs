@@ -171,66 +171,62 @@ const ROLES = {
   helpdesk: { name: "IT Helpdesk", model: "llama3.3", prompt: (input) => `You are IT helpdesk. Diagnose and provide troubleshooting steps.\n\n${input}` },
 };
 
-function readStatic(filePath) {
-  try { return fs.readFileSync(path.join(ROOT, filePath)); } catch { return null; }
+const STATIC = new Map([["/", "index.html"], ["/index.html", "index.html"], ["/demo.html", "demo.html"]]);
+const MAX_BODY_BYTES = 64 * 1024;
+const reply = (res, status, value) => {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+  res.end(JSON.stringify(value));
+};
+async function checkOllama() {
+  try { return (await fetch(`${OLLAMA}/api/tags`, { signal: AbortSignal.timeout(3000) })).ok; }
+  catch { return false; }
 }
-
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
-
+export function createDemoServer({ generate = ollamaGenerate, checkStatus = checkOllama } = {}) {
+ return http.createServer(async (req, res) => {
+  let url;
+  try { url = new URL(req.url, `http://127.0.0.1:${PORT}`); }
+  catch { return reply(res, 400, { error: "Invalid request URL" }); }
   if (url.pathname === "/api/roles") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(Object.entries(ROLES).map(([id, r]) => ({ id, name: r.name, model: r.model }))));
-    return;
+    if(req.method!=="GET")return reply(res,405,{error:"Method not allowed"});
+    return reply(res,200,Object.entries(ROLES).map(([id,r])=>({id,name:r.name,model:r.model})));
   }
-
-  if (url.pathname === "/api/process" && req.method === "POST") {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", async () => {
-      try {
-        const { role, input } = JSON.parse(body);
-        const r = ROLES[role];
-        if (!r) { res.writeHead(400, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "Unknown role" })); return; }
-        const aiResponse = await ollamaGenerate(r.prompt(input), r.model);
-        const response = aiResponse || MOCKS[role]?.(input) || "No response available";
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ role: r.name, model: r.model, response, source: aiResponse ? "ollama" : "mock" }));
-      } catch (e) {
-        res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: e.message }));
-      }
-    });
-    return;
-  }
-
-  if (url.pathname === "/api/status") {
-    let ollamaAvailable = false;
+  if (url.pathname === "/api/process") {
+    if(req.method!=="POST")return reply(res,405,{error:"Method not allowed"});
+    if(!/^application\/json(?:;|$)/i.test(req.headers["content-type"]||"")){req.resume();return reply(res,415,{error:"JSON required"});}
+    if(Number(req.headers["content-length"])>MAX_BODY_BYTES){req.resume();return reply(res,413,{error:"Request too large"});}
+    let bytes=0,tooLarge=false;const chunks=[];
     try {
-      const r = await fetch(`${OLLAMA}/api/tags`, { signal: AbortSignal.timeout(3000) });
-      ollamaAvailable = r.ok;
-    } catch {}
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ollama: ollamaAvailable, roles: Object.keys(ROLES).length }));
-    return;
+      for await(const chunk of req){bytes+=chunk.length;if(bytes>MAX_BODY_BYTES){tooLarge=true;chunks.length=0;}else if(!tooLarge){chunks.push(chunk);}}
+      if(tooLarge)return reply(res,413,{error:"Request too large"});
+      let data;try{data=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{return reply(res,400,{error:"Invalid JSON"});}
+      const {role,input}=data||{};
+      if(typeof role!=="string"||!Object.hasOwn(ROLES,role))return reply(res,400,{error:"Unknown role"});
+      if(typeof input!=="string"||!input.trim()||input.length>32000)return reply(res,400,{error:"Input text required (max 32000 characters)"});
+      const r=ROLES[role],aiResponse=await generate(r.prompt(input),r.model);
+      const response=aiResponse||MOCKS[role]?.(input)||"No response available";
+      return reply(res,200,{role:r.name,model:r.model,response,source:aiResponse?"ollama":"mock"});
+    }catch{return reply(res,500,{error:"Demo processing failed"});}
   }
-
-  // Static files
-  let filePath = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-  const data = readStatic(filePath);
-  if (data) {
-    const ext = path.extname(filePath);
-    const types = { ".html": "text/html", ".css": "text/css", ".js": "application/javascript", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml" };
-    res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream" });
-    res.end(data);
-  } else {
-    res.writeHead(404);
-    res.end("Not found");
+  if(url.pathname==="/api/status"){
+   if(req.method!=="GET")return reply(res,405,{error:"Method not allowed"});
+   return reply(res,200,{ollama:await checkStatus(),roles:Object.keys(ROLES).length});
   }
-});
-
+  // Serve only the public presentation and demo. Never expose source/config files.
+  const allowed=STATIC.get(url.pathname);
+  if(!allowed||!["GET","HEAD"].includes(req.method)){res.writeHead(404);res.end("Not found");return;}
+  try{
+    const body=fs.readFileSync(path.join(ROOT,allowed));
+    res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","X-Content-Type-Options":"nosniff"});
+    res.end(req.method==="HEAD"?undefined:body);
+  }catch{res.writeHead(404);res.end("Not found");}
+ });
+}
+const direct=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
+if(direct){
+ const server=createDemoServer();
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`\n  AI Company Demo — http://127.0.0.1:${PORT}\n`);
   console.log("  Presentation: index.html");
   console.log("  Demo API: /api/roles, /api/process, /api/status\n");
 });
+}

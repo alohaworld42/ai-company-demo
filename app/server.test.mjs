@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createDemoServer} from "./server.mjs";
+const server=createDemoServer({generate:async()=>"Synthetic local result",checkStatus:async()=>false});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+const base="http://127.0.0.1:"+server.address().port;
+test.after(()=>new Promise(r=>server.close(r)));
+test("public presentation and role catalog",async()=>{assert.equal((await fetch(base+"/")).status,200);assert.equal((await fetch(base+"/demo.html")).status,200);assert.equal((await fetch(base+"/api/roles")).status,200);assert.equal((await fetch(base+"/unlisted.txt")).status,404);});
+test("request validation and bounded body",async()=>{const post=(body,type="application/json")=>fetch(base+"/api/process",{method:"POST",headers:{"Content-Type":type},body});assert.equal((await post("{")).status,400);assert.equal((await post(JSON.stringify({role:"hr",input:{}}))).status,400);assert.equal((await post(JSON.stringify({role:"hr",input:"x"}),"text/plain")).status,415);assert.equal((await post("x".repeat(65537))).status,413);assert.equal((await fetch(base+"/api/process")).status,405);});
+test("explicit demo test local fake generator",async()=>{const response=await fetch(base+"/api/process",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({role:"hr",input:"Synthetic fixture"})});assert.equal(response.status,200);assert.equal((await response.json()).response,"Synthetic local result");assert.deepEqual(await (await fetch(base+"/api/status")).json(),{ollama:false,roles:8});});
