@@ -16,12 +16,15 @@
   .dot.on { background:var(--accent2); }
   .dot.off { background:var(--bad); }
   .roles { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:16px; margin-bottom:30px; }
-  .role { background:var(--surface); border:1px solid var(--line); border-radius:var(--r); padding:20px; cursor:pointer; transition:all .2s; }
+  .role { display:block; text-align:left; font:inherit; color:inherit; width:100%; background:var(--surface); border:1px solid var(--line); border-radius:var(--r); padding:20px; cursor:pointer; transition:all .2s; }
   .role:hover { border-color:var(--accent); transform:translateY(-2px); }
   .role.active { border-color:var(--accent); background:#1a2332; }
-  .role h3 { font-size:1.2rem; margin-bottom:4px; }
-  .role p { font-size:0.9rem; color:var(--muted); }
-  .role .model { font-size:0.8rem; color:var(--accent2); margin-top:8px; }
+  .role__name { display:block; font-size:1.2rem; font-weight:700; margin-bottom:4px; }
+  .role__desc { display:block; font-size:0.9rem; color:var(--muted); }
+  .role:focus-visible, .demo button:focus-visible, .demo textarea:focus-visible { outline:2px solid #93c5fd; outline-offset:3px; }
+  .privacy-note, .task-status { color:var(--muted); font-size:.9rem; margin:10px 0; }
+  .demo label { display:block; margin-bottom:8px; font-size:.95rem; font-weight:600; }
+  .roles { grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr)); }
   .demo { background:var(--surface); border:1px solid var(--line); border-radius:var(--r); padding:24px; }
   .demo h2 { font-size:1.5rem; margin-bottom:16px; color:var(--accent); }
   .demo textarea { width:100%; height:120px; background:var(--bg); border:1px solid var(--line); border-radius:8px; color:var(--fg); padding:12px; font-size:1rem; resize:vertical; }
@@ -43,94 +46,139 @@
   </div>
   <h1>AI Company Demo</h1>
   <p class="subtitle">Select a role, describe a task, and see how AI handles it.</p>
-  <div class="status" id="status"><span class="dot" id="dot"></span><span id="statusText">Checking...</span></div>
+  <div class="status" id="status" role="status"><span class="dot" id="dot"></span><span id="statusText">Checking...</span></div>
   <div class="roles" id="roles"></div>
   <div class="demo" id="demo" style="display:none;">
     <h2 id="demoTitle"></h2>
-    <textarea id="input" placeholder="Describe the task..."></textarea>
-    <button id="btn" onclick="process()">Process with AI</button>
-    <div class="result" id="result">Result will appear here...</div>
+    <p class="privacy-note">Use fictional sample tasks only. Do not enter real applicant, customer, financial or personal information. Drafts remain separate per role in this tab.</p>
+    <label for="input">Sample task</label>
+    <textarea id="input" maxlength="16000" placeholder="Describe the task..."></textarea>
+    <button id="btn" type="button" disabled>Process sample task</button>
+    <p class="task-status" id="taskStatus" role="status"></p>
+    <div class="result" id="result" aria-live="polite">Result will appear here...</div>
   </div>
 </div>
 <script>
   let selectedRole = null;
+  let activeRole = null;
+  const taskState = new Map();
+  const $ = id => document.getElementById(id);
   const roles = [
-    { id:"hr", name:"HR & Recruiting", desc:"Resume screening, candidate ranking, onboarding", model:"Qwen 3 8B" },
-    { id:"receptionist", name:"Receptionist", desc:"Visitor check-in, scheduling, FAQ, phone routing", model:"Llama 3.3 8B" },
-    { id:"quote", name:"Quote Generator", desc:"Auto-generate quotes from customer requests", model:"Qwen 3 8B" },
-    { id:"bookkeeper", name:"Bookkeeper", desc:"Invoice processing, expense categorization, tax prep", model:"Mistral 7B" },
-    { id:"support", name:"Customer Support", desc:"Ticket triage, FAQ, escalation routing", model:"Gemma 3 9B" },
-    { id:"legal", name:"Legal Assistant", desc:"Contract review, NDA generation, compliance", model:"DeepSeek R1 8B" },
-    { id:"marketing", name:"Marketing", desc:"Content, social posts, SEO copy", model:"Qwen 3 8B" },
-    { id:"helpdesk", name:"IT Helpdesk", desc:"Troubleshooting, ticket routing, password resets", model:"Llama 3.3 8B" },
+    { id:"hr", name:"HR & Recruiting", desc:"Resume screening, candidate ranking, onboarding" },
+    { id:"receptionist", name:"Receptionist", desc:"Visitor check-in, scheduling, FAQ, phone routing" },
+    { id:"quote", name:"Quote Generator", desc:"Auto-generate quotes from customer requests" },
+    { id:"bookkeeper", name:"Bookkeeper", desc:"Invoice processing, expense categorization, tax prep" },
+    { id:"support", name:"Customer Support", desc:"Ticket triage, FAQ, escalation routing" },
+    { id:"legal", name:"Legal Assistant", desc:"Contract review, NDA generation, compliance" },
+    { id:"marketing", name:"Marketing", desc:"Content, social posts, SEO copy" },
+    { id:"helpdesk", name:"IT Helpdesk", desc:"Troubleshooting, ticket routing, password resets" },
   ];
 
   async function checkStatus() {
     try {
       const r = await fetch("/api/status");
+      if (!r.ok) throw new Error("Status unavailable");
       const d = await r.json();
+      if (typeof d.ollama !== "boolean") throw new Error("Invalid status");
       const dot = document.getElementById("dot");
       const txt = document.getElementById("statusText");
       if (d.ollama) {
         dot.className = "dot on";
-        txt.textContent = "Ollama connected — real AI mode";
+        txt.textContent = "Ollama reachable — each response identifies its actual source";
       } else {
         dot.className = "dot off";
-        txt.textContent = "Ollama not available — demo mode (mock responses)";
+        txt.textContent = "Ollama unavailable — static examples only";
       }
     } catch {
       document.getElementById("dot").className = "dot off";
-      document.getElementById("statusText").textContent = "Server offline";
+      document.getElementById("statusText").textContent = "Server status unavailable";
     }
   }
 
   function renderRoles() {
-    const container = document.getElementById("roles");
+    const container = $("roles");
     container.innerHTML = roles.map(r => `
-      <div class="role" onclick="selectRole('${r.id}')" id="role-${r.id}">
-        <h3>${r.name}</h3>
-        <p>${r.desc}</p>
-        <div class="model">${r.model}</div>
-      </div>
+      <button type="button" class="role" data-role="${r.id}" id="role-${r.id}" aria-pressed="false">
+        <span class="role__name">${r.name}</span>
+        <span class="role__desc">${r.desc}</span>
+      </button>
     `).join("");
+    for (const button of container.querySelectorAll("[data-role]")) {
+      button.addEventListener("click", () => selectRole(button.dataset.role));
+    }
+  }
+
+  function stateFor(id) {
+    if (!taskState.has(id)) taskState.set(id, { draft: "", result: "Result will appear here..." });
+    return taskState.get(id);
+  }
+
+  function renderSelection() {
+    if (!selectedRole) return;
+    const role = roles.find(r => r.id === selectedRole);
+    const task = stateFor(selectedRole);
+    for (const button of document.querySelectorAll("[data-role]")) {
+      const current = button.dataset.role === selectedRole;
+      button.classList.toggle("active", current);
+      button.setAttribute("aria-pressed", String(current));
+    }
+    $("demoTitle").textContent = role.name;
+    $("demo").style.display = "block";
+    if ($("input").value !== task.draft) $("input").value = task.draft;
+    $("input").placeholder = `Describe a fictional ${role.name.toLowerCase()} task...`;
+    $("input").disabled = activeRole === selectedRole;
+    $("btn").disabled = Boolean(activeRole) || !task.draft.trim();
+    $("result").textContent = task.result;
+    $("taskStatus").textContent = activeRole
+      ? `Processing ${roles.find(r => r.id === activeRole).name}. One task at a time.`
+      : "";
   }
 
   function selectRole(id) {
-    document.querySelectorAll(".role").forEach(r => r.classList.remove("active"));
-    document.getElementById("role-" + id).classList.add("active");
+    if (!roles.some(r => r.id === id)) return;
     selectedRole = id;
-    const role = roles.find(r => r.id === id);
-    document.getElementById("demoTitle").textContent = role.name;
-    document.getElementById("demo").style.display = "block";
-    document.getElementById("input").placeholder = `Describe a ${role.name.toLowerCase()} task...`;
-    document.getElementById("result").textContent = "Result will appear here...";
+    renderSelection();
   }
 
+  $("input").addEventListener("input", () => {
+    if (!selectedRole) return;
+    stateFor(selectedRole).draft = $("input").value;
+    $("btn").disabled = Boolean(activeRole) || !$("input").value.trim();
+  });
+
   async function process() {
-    const input = document.getElementById("input").value.trim();
-    if (!input || !selectedRole) return;
-    const btn = document.getElementById("btn");
-    const result = document.getElementById("result");
-    btn.disabled = true;
-    result.textContent = "Processing...";
+    const role = selectedRole;
+    if (!role || activeRole) return;
+    const task = stateFor(role);
+    const input = task.draft.trim();
+    if (!input) return;
+    activeRole = role;
+    task.result = "Processing...";
+    renderSelection();
     try {
       const r = await fetch("/api/process", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role: selectedRole, input }),
+        body: JSON.stringify({ role, input }),
       });
       const d = await r.json();
-      if (d.error) {
-        result.textContent = "Error: " + d.error;
-      } else {
-        result.textContent = d.response + "\n\n— Source: " + d.source + " (" + d.model + ")";
+      if (!r.ok || d.error) throw new Error(d.error || "Request failed (" + r.status + ")");
+      if (typeof d.response !== "string" || !["ollama", "mock"].includes(d.source) || d.role !== roles.find(r => r.id === role).name) {
+        throw new Error("Response role, source or result could not be verified.");
       }
+      const source = d.source === "mock" ? "Static example (no model ran)"
+        : "Ollama result" + (typeof d.model === "string" ? " (" + d.model + ")" : "");
+      task.result = d.response + "\n\n— Source: " + source;
     } catch (e) {
-      result.textContent = "Error: " + e.message;
+      task.result = "Error: " + e.message;
+    } finally {
+      activeRole = null;
+      // Only repaint the currently selected role; a late response never replaces another role's result.
+      renderSelection();
     }
-    btn.disabled = false;
   }
 
+  $("btn").addEventListener("click", process);
   checkStatus();
   renderRoles();
 </script>
